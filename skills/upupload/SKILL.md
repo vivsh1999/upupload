@@ -207,6 +207,7 @@ interface UseFileUploadOptions<TMeta = void> {
   autoPauseOnOffline?: boolean;
   autoWakeLock?: boolean;
   persistence?: "memory" | "indexeddb";
+  releaseUploadedFiles?: boolean; // drop each File's bytes once uploaded (item.size keeps the size)
   tuning?: {
     maxConcurrency?: number; // pipeline concurrency
     maxUploadConcurrency?: number; // upload adapter concurrency

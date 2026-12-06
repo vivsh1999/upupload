@@ -48,6 +48,8 @@ export function serializeForStorage<TMeta>(
     error?: string;
     meta?: TMeta;
     file?: File;
+    /** Original byte size; preferred over `file.size`, which is 0 once released. */
+    size?: number;
     artifacts?: { variant: string; filename: string }[];
     needsReselect?: boolean;
   }[],
@@ -60,7 +62,7 @@ export function serializeForStorage<TMeta>(
     ...(item.error !== undefined ? { error: item.error } : {}),
     meta: item.meta as unknown,
     fileName: item.file?.name ?? item.name,
-    fileSize: item.file?.size ?? 0,
+    fileSize: item.size ?? item.file?.size ?? 0,
     fileType: item.file?.type ?? "",
     fileLastModified: item.file?.lastModified ?? 0,
     ...(item.artifacts?.length

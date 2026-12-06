@@ -298,6 +298,7 @@ Key features:
 - **`autoWakeLock`** — prevents screen sleep during long operations
 - **`autoPreventTabClose`** — prevents accidental tab close during processing
 - **`persistence: "indexeddb"`** — queue metadata survives page reload
+- **`releaseUploadedFiles`** — opt-in: drops a completed upload's `File` bytes (zero-byte placeholder in `item.file`, original size in `item.size`); byte totals unchanged
 - **`maxQueuedUploads`** — backpressure limit for upload backlog
 - **`onWarning` wired** — error messages in queue trigger the callback
 
@@ -313,6 +314,7 @@ interface UseFileUploadOptions<TMeta = void, TPreload = undefined> {
   maxTotalBatchSize?: number; // Bytes total across queue
   maxQueuedUploads?: number; // Upload backlog limit
   pruneUploadedArtifacts?: boolean; // Progressively prune completed binaries to save memory
+  releaseUploadedFiles?: boolean; // Drop each original File's bytes once its upload completes (default false)
   autoPreventTabClose?: boolean;
   autoPauseOnOffline?: boolean;
   autoWakeLock?: boolean;
@@ -373,6 +375,7 @@ type FileUploadQueueItem<TMeta = void> =
       error?: string;
       previewUrl?: string;
       meta?: TMeta;
+      size?: number; // Original byte size; kept after releaseUploadedFiles
       needsReselect: false;
       artifacts?: {
         variant: string;
@@ -390,6 +393,7 @@ type FileUploadQueueItem<TMeta = void> =
       error?: string;
       previewUrl?: string;
       meta?: TMeta;
+      size?: number; // Original byte size; kept after releaseUploadedFiles
       needsReselect: true;
       artifacts?: {
         variant: string;

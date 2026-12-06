@@ -27,6 +27,9 @@ importers:
       '@types/react':
         specifier: ^19.2.0
         version: 19.2.14
+      '@types/react-dom':
+        specifier: ^19.2.0
+        version: 19.2.3(@types/react@19.2.14)
       '@vitest/browser':
         specifier: ^4.1.11
         version: 4.1.11(vite@8.0.10(@types/node@22.19.17)(esbuild@0.27.7)(jiti@2.7.0))(vitest@4.1.11)
@@ -45,6 +48,9 @@ importers:
       react:
         specifier: ^19.2.0
         version: 19.2.5
+      react-dom:
+        specifier: ^19.2.0
+        version: 19.2.5(react@19.2.5)
       typescript:
         specifier: ^6.0.2
         version: 6.0.3
