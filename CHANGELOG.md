@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.9.0] — 2026-12-07
+
+### Added
+
+#### `releaseUploadedFiles` — let go of each file once it has uploaded
+
+- New opt-in `useFileUpload` option `releaseUploadedFiles` (default `false`, so existing behaviour is unchanged). When `true`, a completed upload no longer keeps the original file's bytes: the hook drops its internal reference, and the queue item's `file` becomes a zero-byte `File` with the same `name`, `type` and `lastModified`. Applies to both the main processing path and `retryUpload()`.
+- Previously every finished upload held its `File` until `clear()`, so a 9 GB import kept 9 GB in the tab. Pair with `pruneUploadedArtifacts` (default `true`) to free artifact blobs too.
+- A failed upload keeps its bytes so it can be retried. `retry()` in `"pipeline"` mode is a no-op for a released item, since there is nothing left to re-process.
+
+#### `size` on queue items
+
+- `FileUploadQueueItem` (both variants) gains `size?: number` — the original byte size, recorded when the file is queued and kept after release. Items restored from IndexedDB carry it too.
+
+### Changed
+
+- Batch byte totals and uploaded-bytes progress (`onBatchProgress`, `onBatchComplete`) read a per-item size record instead of the held `File`, so they stay the same when a file is released.
+- IndexedDB persistence stores `item.size` (falling back to `file.size`), so a released item still records its real size.
+- `maxTotalBatchSize` continues to count only bytes the queue holds; a released file frees its share of the budget.
+
 ## [0.8.0] — 2026-10-13
 
 ### Added

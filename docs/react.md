@@ -57,6 +57,7 @@ interface UseFileUploadOptions<TMeta = void, TPreload = undefined> {
   maxTotalBatchSize?: number; // Bytes total across queue
   maxQueuedUploads?: number; // Upload backlog limit
   pruneUploadedArtifacts?: boolean; // Progressively prune completed binaries to save memory
+  releaseUploadedFiles?: boolean; // Drop each original File's bytes once its upload completes (default false)
   autoPreventTabClose?: boolean;
   autoPauseOnOffline?: boolean;
   autoWakeLock?: boolean;
@@ -79,6 +80,39 @@ interface UseFileUploadOptions<TMeta = void, TPreload = undefined> {
   retryMode?: "pipeline" | "adapter-only"; // Controls retry behavior
 }
 ```
+
+#### New in 0.9.0
+
+| Option                 | Description                                                                                                                                                       |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `releaseUploadedFiles` | Default `false`. When `true`, a completed upload's original `File` is released: the hook stops holding it and `item.file` becomes a zero-byte `File` (same name). |
+
+Queue items also carry `size` — the original byte size, recorded when the file is queued.
+
+##### Releasing uploaded files
+
+Without this option every finished upload keeps its source `File` until `clear()`, so a 9 GB import
+holds 9 GB in the tab. With `releaseUploadedFiles: true`, each file is let go as soon as it (and all
+its artifacts) has uploaded:
+
+```tsx
+const upload = useFileUpload({
+  plugins,
+  uploadAdapter,
+  releaseUploadedFiles: true, // pair with pruneUploadedArtifacts (default true) for artifact blobs
+});
+
+// A completed item keeps its identity but not its bytes:
+item.file.size; // 0 — placeholder with the same name, type and lastModified
+item.size; // original byte size
+```
+
+- Batch byte totals (`onBatchProgress`, `onBatchComplete`) and IndexedDB persistence use the original
+  size, so they read the same with the option on or off.
+- `maxTotalBatchSize` counts only bytes the queue still holds; a released file frees its share.
+- A failed upload keeps its bytes so it can be retried. A released (completed) item can't be
+  re-processed with `retry()` in `"pipeline"` mode — the call is a no-op. `retryUpload()` still
+  works if its artifact blobs are kept (`pruneUploadedArtifacts: false`).
 
 #### New in 0.2.0
 
@@ -138,6 +172,7 @@ type FileUploadQueueItem<TMeta = void> =
       error?: string;
       previewUrl?: string;
       meta?: TMeta;
+      size?: number; // Original byte size; kept after releaseUploadedFiles
       needsReselect: false;
       artifacts?: {
         variant: string;
@@ -155,6 +190,7 @@ type FileUploadQueueItem<TMeta = void> =
       error?: string;
       previewUrl?: string;
       meta?: TMeta;
+      size?: number; // Original byte size; kept after releaseUploadedFiles
       needsReselect: true;
       artifacts?: {
         variant: string;

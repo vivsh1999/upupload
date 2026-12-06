@@ -58,6 +58,14 @@ export const FileStatus: {
   Error: "error" as const,
 };
 
+/**
+ * A zero-byte stand-in for a released file: same `name`, `type` and
+ * `lastModified`, no bytes. Used by `releaseUploadedFiles`.
+ */
+function releasedFile(file: File): File {
+  return new File([], file.name, { type: file.type, lastModified: file.lastModified });
+}
+
 /** A single file in the upload queue with processing state.
  *
  * When `needsReselect` is `true`, the raw `File` object is unavailable
@@ -70,7 +78,12 @@ export type FileUploadQueueItem<TMeta = void> =
       id: string;
       /** Original filename from the `File` object (e.g. `"vacation.jpg"`). */
       name: string;
-      /** The raw `File` object. Present when `needsReselect` is `false`. */
+      /**
+       * The raw `File` object. Present when `needsReselect` is `false`.
+       * With `releaseUploadedFiles: true`, a completed item holds a zero-byte
+       * `File` with the same `name`, `type` and `lastModified` instead; read
+       * {@link size} for the original byte size.
+       */
       file: File;
       /** Current processing status. Use the `FileStatus` constants for comparisons. */
       status: FileStatus;
@@ -82,6 +95,12 @@ export type FileUploadQueueItem<TMeta = void> =
       previewUrl?: string;
       /** Arbitrary metadata attached by the `getMeta` option. */
       meta?: TMeta;
+      /**
+       * Original byte size of the source file, recorded when the item is queued.
+       * Stays correct after `releaseUploadedFiles` swaps `file` for a zero-byte
+       * placeholder, and is restored from IndexedDB with persisted items.
+       */
+      size?: number;
       /** Processed artifacts (compressed JPEGs, video posters, etc.).
        *  Each artifact is a variant of the original file produced by the pipeline. */
       artifacts?: {
@@ -109,6 +128,12 @@ export type FileUploadQueueItem<TMeta = void> =
       previewUrl?: string;
       /** Arbitrary metadata attached by the `getMeta` option. */
       meta?: TMeta;
+      /**
+       * Original byte size of the source file, recorded when the item is queued.
+       * Stays correct after `releaseUploadedFiles` swaps `file` for a zero-byte
+       * placeholder, and is restored from IndexedDB with persisted items.
+       */
+      size?: number;
       /** Processed artifacts (compressed JPEGs, video posters, etc.).
        *  Each artifact is a variant of the original file produced by the pipeline. */
       artifacts?: {
@@ -214,6 +239,23 @@ export interface UseFileUploadOptions<TMeta = void, TPreload = undefined> {
    * @default true
    */
   pruneUploadedArtifacts?: boolean;
+  /**
+   * When true, drop the original file's bytes once its upload completes: the
+   * hook stops holding the `File`, and the completed queue item's `file` is
+   * replaced with a zero-byte `File` that keeps the same `name`, `type` and
+   * `lastModified`. The original byte size stays on `item.size`, and batch
+   * totals and progress are unaffected.
+   *
+   * Use it for large imports, where every finished upload would otherwise stay
+   * in memory until `clear()`. A released item cannot be re-processed with
+   * `retry()` in `"pipeline"` mode (its bytes are gone); `retryUpload()` still
+   * works from its artifacts unless `pruneUploadedArtifacts` emptied them.
+   *
+   * `maxTotalBatchSize` counts only the bytes the queue still holds, so a
+   * released file frees its share of that budget.
+   * @default false
+   */
+  releaseUploadedFiles?: boolean;
   /**
    * Persistence mode for the upload queue.
    * - `"memory"` (default): queue state is lost on page reload.
@@ -381,6 +423,7 @@ export function useFileUpload<TMeta = void, TPreload = undefined>(
     storageKeyPrefix,
     retryMode,
     pruneUploadedArtifacts,
+    releaseUploadedFiles,
   } = options ?? {};
 
   const [config, setConfig] = useState<BrowserPipelineOptions>(() =>
@@ -395,6 +438,8 @@ export function useFileUpload<TMeta = void, TPreload = undefined>(
   const [isDragOver, setIsDragOver] = useState(false);
 
   const filesRef = useRef<Map<string, File>>(new Map());
+  /** Original byte size per queue item; survives `releaseUploadedFiles`. */
+  const sizesRef = useRef<Map<string, number>>(new Map());
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const lastProgressRef = useRef<Map<string, { time: number; progress: number }>>(new Map());
 
@@ -446,6 +491,7 @@ export function useFileUpload<TMeta = void, TPreload = undefined>(
     onBeforeStart,
     retryMode,
     pruneUploadedArtifacts,
+    releaseUploadedFiles,
   });
   processOptionsRef.current = {
     config,
@@ -463,6 +509,7 @@ export function useFileUpload<TMeta = void, TPreload = undefined>(
     onBeforeStart,
     retryMode,
     pruneUploadedArtifacts,
+    releaseUploadedFiles,
   };
 
   const fireBatchProgress = useCallback(() => {
@@ -472,7 +519,7 @@ export function useFileUpload<TMeta = void, TPreload = undefined>(
     const succeeded = q.filter((x) => x.status === "complete").length;
     const failed = q.filter((x) => x.status === "error").length;
     const uploadedBytes = q.reduce(
-      (sum, x) => sum + ((filesRef.current.get(x.id)?.size ?? 0) * x.progress) / 100,
+      (sum, x) => sum + ((sizesRef.current.get(x.id) ?? x.size ?? 0) * x.progress) / 100,
       0,
     );
     onBatchProgress({
@@ -539,10 +586,12 @@ export function useFileUpload<TMeta = void, TPreload = undefined>(
         const id = uid();
         const meta = getMeta?.(file);
         filesRef.current.set(id, file);
+        sizesRef.current.set(id, file.size);
         newItems.push({
           id,
           name: file.name,
           file,
+          size: file.size,
           status: "idle",
           progress: 0,
           ...(meta !== undefined ? { meta: meta as TMeta } : {}),
@@ -739,6 +788,7 @@ export function useFileUpload<TMeta = void, TPreload = undefined>(
             setQueue((prev) => prev.filter((q) => q.id !== item.id));
             abortControllersRef.current.delete(item.id);
             filesRef.current.delete(item.id);
+            sizesRef.current.delete(item.id);
             return;
           }
 
@@ -844,8 +894,12 @@ export function useFileUpload<TMeta = void, TPreload = undefined>(
           }
         }
 
+        const release = processOptionsRef.current.releaseUploadedFiles === true;
+        if (release) filesRef.current.delete(item.id);
         const completedItem: FileUploadQueueItem<TMeta> = {
           ...item,
+          ...(release ? { file: releasedFile(file) } : {}),
+          size: sizesRef.current.get(item.id) ?? file.size,
           status: "complete" as const,
           progress: 100,
           artifacts: artifactPreviews,
@@ -931,7 +985,7 @@ export function useFileUpload<TMeta = void, TPreload = undefined>(
 
       if (batchStartRef.current === 0) batchStartRef.current = Date.now();
       const batchBytes = pending.reduce(
-        (sum, q) => sum + (filesRef.current.get(q.id)?.size ?? 0),
+        (sum, q) => sum + (sizesRef.current.get(q.id) ?? q.size ?? 0),
         0,
       );
       batchStatsRef.current.totalFiles += pending.length;
@@ -997,6 +1051,7 @@ export function useFileUpload<TMeta = void, TPreload = undefined>(
     });
     abortControllersRef.current.delete(fileId);
     filesRef.current.delete(fileId);
+    sizesRef.current.delete(fileId);
   }, []);
 
   const cancelAll = useCallback(() => {
@@ -1063,11 +1118,15 @@ export function useFileUpload<TMeta = void, TPreload = undefined>(
         uploadSemRef.current.release();
       }
 
-      const completed: FileUploadQueueItem<TMeta> = {
+      const release =
+        processOptionsRef.current.releaseUploadedFiles === true && !item.needsReselect;
+      if (release) filesRef.current.delete(fileId);
+      const completed = {
         ...item,
+        ...(release ? { file: releasedFile(item.file) } : {}),
         status: "complete" as const,
         progress: 100,
-      };
+      } as FileUploadQueueItem<TMeta>;
       setQueue((prev) => prev.map((q) => (q.id === fileId ? completed : q)));
       onDone?.(completed);
 
@@ -1116,6 +1175,8 @@ export function useFileUpload<TMeta = void, TPreload = undefined>(
         retryUpload(fileId).catch(() => {});
         return;
       }
+      // A file released by `releaseUploadedFiles` has no bytes left to re-process.
+      if (!filesRef.current.has(fileId)) return;
       warnedRef.current.delete(fileId);
       setQueue((prev) =>
         prev.map((q) => {
@@ -1135,6 +1196,7 @@ export function useFileUpload<TMeta = void, TPreload = undefined>(
       if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
     }
     filesRef.current.clear();
+    sizesRef.current.clear();
     warnedRef.current.clear();
     setQueue([]);
   }, []);
@@ -1187,6 +1249,7 @@ export function useFileUpload<TMeta = void, TPreload = undefined>(
               ? undefined
               : "File unavailable after page reload. Drop the file again to re-process.",
             meta: s.meta as TMeta,
+            ...(s.fileSize > 0 ? { size: s.fileSize } : {}),
             needsReselect: true,
           } as FileUploadQueueItem<TMeta>;
         });
